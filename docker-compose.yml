@@ -1,0 +1,85 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Market Data Ecosystem
+# Run with: docker-compose up --build
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── 1. PostgreSQL ─────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: market_postgres
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_DB:       ${DB_NAME}
+      POSTGRES_USER:     ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - market_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── 2. Mock API ───────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: market_api
+    restart: unless-stopped
+    networks:
+      - market_net
+    ports:
+      - "8000:8000"       # expose to host for manual inspection
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ── 3. ETL Pipeline ───────────────────────────────────────────────────────
+  etl:
+    build:
+      context: ./etl
+      dockerfile: Dockerfile
+    container_name: market_etl
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      API_URL:            http://api:8000/v1/market-data
+      DB_HOST:            postgres
+      DB_PORT:            "5432"
+      DB_NAME:            ${DB_NAME}
+      DB_USER:            ${DB_USER}
+      DB_PASSWORD:        ${DB_PASSWORD}
+      POLL_INTERVAL:      "10"      # seconds between polls
+      MAX_RETRIES:        "3"
+      REQUEST_TIMEOUT:    "10"
+      OUTLIER_THRESHOLD:  "0.15"
+    networks:
+      - market_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+# ── Shared network ─────────────────────────────────────────────────────────
+networks:
+  market_net:
+    driver: bridge
+
+# ── Persistent volume ──────────────────────────────────────────────────────
+volumes:
+  postgres_data:
